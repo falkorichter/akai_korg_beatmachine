@@ -37,14 +37,11 @@ def add_script(data, code, name="setup", position=(1500, 200)):
     """Haengt ein Skriptmodul an, das Bespoke beim Laden ausfuehrt."""
     layout, state = read_bsk(data)
     layout["modules"].append({"type": "script", "name": name, "position": list(position), "start_minimized": True})
-    rev, count = struct.unpack_from("<ii", state)
-    chunks = state[8:].split(SEP)
     chunk = (_str(name) + struct.pack("<ii", 2, 0)            # Modul-Version, zusaetzliche Ausgaenge
              + struct.pack("<ii?ffi", 2, 3, False, 0, 0, 1)      # Version, Basis-Version, Pin, 1 Bedienelement
              + _str("code") + struct.pack("<fi", 0, 0) + _str(code) + b"controlseparator"
              + struct.pack("<iiff", 0, 0, 500, 300))             # Kinder, Kabel, Groesse
-    chunks.insert(count, chunk)
-    return write_bsk(layout, struct.pack("<ii", rev, count + 1) + SEP.join(chunks))
+    return write_bsk(layout, insert_chunk(state, chunk))
 
 
 def remove_modules(data, drop):
@@ -56,6 +53,18 @@ def remove_modules(data, drop):
     keep = [c for c in chunks[:count] if name(c) not in drop]
     assert count - len(keep) == len(drop), (count, len(keep), drop)
     return write_bsk(layout, struct.pack("<ii", rev, len(keep)) + SEP.join(keep + chunks[count:]))
+
+
+def module_chunks(state):
+    count = struct.unpack_from("<ii", state)[1]
+    return {c[8:8 + struct.unpack_from("<Q", c)[0]].decode(): c for c in state[8:].split(SEP)[:count]}
+
+
+def insert_chunk(state, chunk):
+    rev, count = struct.unpack_from("<ii", state)
+    chunks = state[8:].split(SEP)
+    chunks.insert(count, chunk)
+    return struct.pack("<ii", rev, count + 1) + SEP.join(chunks)
 
 
 def start_midi(folder, sources):

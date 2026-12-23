@@ -5,6 +5,7 @@ Die CC- und Notennummern stammen aus den Geraete-Dumps (MPK-Programm "MPC", nano
 """
 
 MPK = "MPK mini 3"
+SMC = "SINCO SMC-PAD-Master"  # M-VAVE SMC-PAD ueber USB: Pads = Noten 36-51 auf Kanal 10 (mitgeschnitten)
 NANO_IN = "nanoKONTROL2 SLIDER/KNOB"
 NANO_OUT = "nanoKONTROL2 CTRL"
 
@@ -56,6 +57,24 @@ def nano_connections():
     return c
 
 
+# SMC-PAD: Die Regler zaehlen nach dem Einschalten ab 0, beim ersten Dreh springt der Wert also nach unten.
+# Deshalb nur Effekte, bei denen das nicht stoert. Beide Reglerbaenke (CC 30-37 und 38-45) tun dasselbe.
+SMC_KNOBS = ["send_drums~amount", "transport~swing", "bass~q", "fx_keys~delay~amount",
+             "fx_keys~mix0", "fx_lead~mix0", "lead~detune", "pad~detune"]
+
+
+def smc_connections():
+    c = [slider(30 + bank + i, path) for bank in (0, 8) for i, path in enumerate(SMC_KNOBS)]
+    c += [press(25, "bankscript~a"), press(26, "bankscript~b"), press(29, "bankscript~c")]  # < > REC: tools/banks_script.py
+    c += [press(27, "bankscript~d"), press(28, "transport~play/pause")]  # PLAY: Pads umschalten, PAUSE
+    return c
+
+
+# Diese Tasten wertet tools/banks_script.py aus, hier steht nur ihre Beschriftung fuer tools/layout.py
+SCRIPT_BUTTONS = {60: "Loop löschen", 61: "Bank zurück", 62: "Bank vor", 45: "Loop in Bank", 36: "Pads für REC",
+                  37: "Bank 1", 38: "Bank 2", 69: "Bank 3", 70: "Bank 4"}
+
+
 def key_connections():
     c = [slider(70 + i, TONE[t]) for i, t in enumerate(TRACKS)]
     c.append(slider(74, "fx_keys~mix0"))                  # Regler 5: Delay Keys
@@ -75,6 +94,14 @@ def modules():
         {"type": "midicontroller", "name": "pads", "position": [20, 700], "devicein": MPK,
          "deviceout": "", "channelfilter": 10, "noteoffset": -36, "target": "loop_drums", "connections": [],
          "start_minimized": True},
+        {"type": "midicontroller", "name": "smcpad", "position": [20, 760], "devicein": SMC,
+         "deviceout": "", "channelfilter": 10, "noteoffset": -36, "target": "smcwahl", "connections": [],
+         "start_minimized": True},
+        # Weiche fuer die SMC-Pads: 0 = Drums, 1 = Loop-Plaetze (das zweite Ziel setzt tools/banks_script.py)
+        {"type": "noterouter", "name": "smcwahl", "position": [20, 880], "num_items": 2, "radiobuttonmode": True,
+         "target": "loop_drums"},
+        {"type": "midicontroller", "name": "smcregler", "position": [20, 820], "devicein": SMC,
+         "deviceout": "", "channelfilter": 1, "connections": smc_connections(), "start_minimized": True},
         {"type": "midicontroller", "name": "mixer", "position": [20, 1000], "devicein": NANO_IN,
          "deviceout": NANO_OUT, "outchannel": 1, "connections": nano_connections(), "start_minimized": True},
         {"type": "noterouter", "name": "instrument", "position": [20, 330], "num_items": 4,
@@ -134,7 +161,7 @@ SOUNDS = {
     "fx_reverb~freeverb": {"dry": 0, "wet": 0.6, "room size": 0.75},
     "send_bass": {"amount": 0}, "send_keys": {"amount": 0.25}, "send_lead": {"amount": 0.25},
     "send_pad": {"amount": 0.4}, "send_drums": {"amount": 0.05},
-    "instrument": {"route": 1},
+    "instrument": {"route": 1}, "smcwahl": {"route": 1},
     "beat": {"enabled": 0}, "beat_volume": {"scale": 1},
 }
 for t in LOOPS:

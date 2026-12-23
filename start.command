@@ -29,6 +29,7 @@ PY
 if [[ -n $1 ]]; then
   SONG=${1:A}
   [[ -f $SONG ]] || { echo "Song nicht gefunden: $SONG"; exit 1; }
+  python3 tools/devices.py "$SONG"
 else
   mkdir -p songs
   SONG=$PWD/songs/beat_$(date +%Y-%m-%d_%H-%M-%S).bsk

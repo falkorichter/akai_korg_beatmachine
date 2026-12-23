@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import bespoke as b
 import banks
+import layout
 import mapping
 
 # Gleich lange Namen, damit sie im binaeren Savestate 1:1 ersetzt werden koennen
@@ -46,20 +47,20 @@ def check(name, ok, info=""):
 
 def run(part, song=None):
     n = PARTS.index(part)
-    KB, NANO = f"BM test K{n}", f"BM test nan{n} SLIDER/KNOB"
+    KB, NANO, SMC = f"BM test K{n}", f"BM test nan{n} SLIDER/KNOB", f"BM test smcpad{n} Mstr"
     data = song or (b.ROOT / "config/beatmachine.bsk").read_bytes()
     saved = None
-    for real, fake in ((mapping.MPK, KB), (mapping.NANO_IN, NANO)):
+    for real, fake in ((mapping.MPK, KB), (mapping.NANO_IN, NANO), (mapping.SMC, SMC)):
         assert len(real) == len(fake)
         data = data.replace(real.encode(), fake.encode())
         data = data.replace(json.dumps(real).encode(), json.dumps(fake).encode())
-    conns = [(0, c) for c in mapping.key_connections()] + [(1, c) for c in mapping.nano_connections()]
-    paths = sorted({c["uicontrol"] for _, c in conns} | {"transport~tempo"})
+    conns = [(0, c) for c in mapping.key_connections()] + [(1, c) for c in mapping.nano_connections()] + [(2, c) for c in mapping.smc_connections()]
+    paths = sorted({c["uicontrol"] for _, c in conns} | {"transport~tempo", "smcwahl~route"})
     OUT = f"BM test nan{n} CTRL"
     layout = json.loads((b.FACTORY / "controllers/nanoKONTROL2 SLIDERKNOB.json").read_text())
     layout["outdevice"] = OUT
     data = data.replace(json.dumps(mapping.NANO_OUT).encode(), json.dumps(OUT).encode())
-    s = b.Session(data, f"PATHS_JSON = {json.dumps(paths)!r}\n" + PROBE, sources=(KB, NANO, ">" + OUT), trusted=(banks.SCRIPT,), layouts={NANO.replace("/", ""): layout,
+    s = b.Session(data, f"PATHS_JSON = {json.dumps(paths)!r}\n" + PROBE, sources=(KB, NANO, SMC, ">" + OUT), trusted=(banks.SCRIPT,), layouts={NANO.replace("/", ""): layout,
                   # Der Savestate nennt die Original-Layoutdatei, sie darf nicht auf das echte Geraet zeigen
                   "nanoKONTROL2 SLIDERKNOB": layout})
     try:
@@ -72,6 +73,9 @@ def run(part, song=None):
             if v == 127:
                 s.cc(1, cc, 0)
             time.sleep(0.12)
+
+        def smc(cc):
+            s.cc(2, cc, 127); s.cc(2, cc, 0); time.sleep(0.25)
 
         def level(seconds=1.5):
             time.sleep(0.45)  # alte Messwerte und Ausklang abwarten
@@ -111,6 +115,10 @@ def run(part, song=None):
             check("PLAY pausiert", read()["n"] == a)
             nano(41); time.sleep(0.4)
             check("PLAY laeuft weiter", read()["n"] > a)
+            smc(28); time.sleep(0.3); a = read()["n"]; time.sleep(0.4)
+            check("SMC PAUSE pausiert", read()["n"] == a)
+            smc(28); time.sleep(0.4)
+            check("SMC PAUSE laeuft weiter", read()["n"] > a)
             for i in (0, 1, 2, 3, 1):
                 nano(32 + i); time.sleep(0.1)
                 lit = [s.leds.get(32 + k) for k in range(4)]
@@ -120,7 +128,10 @@ def run(part, song=None):
         for cc in (74, 75, 77):
             s.cc(0, cc, 0)      # Delay und langes Einschwingen aus
         nano(39)                # Loops auf 1 Takt
-        check("Stille am Anfang", level(0.6) < 0.001)
+        if song:  # gespeichert wurde mit laufendem Keys-Loop
+            check("Neu geladen: Loop laeuft gleich weiter", (l := level()) > 0.001, l)
+        else:
+            check("Stille am Anfang", level(0.6) < 0.001)
         if part.startswith("spuren"):
             for i, t in list(enumerate(mapping.TRACKS))[:2] if part == "spuren12" else list(enumerate(mapping.TRACKS))[2:]:
                 nano(32 + i)
@@ -137,14 +148,16 @@ def run(part, song=None):
                 nano(58 + i if i < 2 else 60); time.sleep(1.2)
                 check(f"{t}: Loeschen", (l := level(1.3)) < 0.001, l)
         if part == "drums":
-            for n in range(16):
+            smc(27)
+            check("SMC PLAY schaltet die Pads auf Drums", value("smcwahl~route") == 0, value("smcwahl~route"))
+            for src, n in [(0, n) for n in range(16)] + [(2, n) for n in range(16)]:
                 time.sleep(0.5)
-                s.send(0, 0x99, 36 + n, 120)
+                s.send(src, 0x99, 36 + n, 120)
                 end, top = time.time() + 0.5, 0
                 while time.time() < end:
                     top = max(top, read()["level"]); time.sleep(0.03)
-                s.send(0, 0x89, 36 + n, 0)
-                check(f"Pad {n + 1} klingt", top > 0.001, top)
+                s.send(src, 0x89, 36 + n, 64)
+                check(f"{('MPK', '', 'SMC')[src]}-Pad {n + 1} klingt", top > 0.001, top)
             time.sleep(1)
             nano(68); s.send(0, 0x99, 36, 120); time.sleep(0.1); s.send(0, 0x89, 36, 0); time.sleep(1.2); nano(68)
             time.sleep(1)
@@ -159,7 +172,7 @@ def run(part, song=None):
             leds = lambda: [s.leds.get(c) for c in (37, 38, 69, 70)]
             one = lambda k: [127 * (i == k) for i in range(4)]
             if song:
-                check("Neu geladen: Anzeige", read()["grid"][1] == [2, 3, -1, -1], read()["grid"])
+                check("Neu geladen: Anzeige", read()["grid"][1] == [2, 4, 2, 3], read()["grid"])
                 nano(61); time.sleep(1.2)
                 check("Neu geladen: Bank 1 klingt", (l := level()) > 0.001, l)
                 nano(62); time.sleep(1.2)
@@ -190,6 +203,29 @@ def run(part, song=None):
                 check("S5 + REC speichert die Pads", read()["grid"][4] == [-1, -1, 3, -1], read()["grid"][4])
                 nano(33); nano(38); time.sleep(0.2)
                 check("S2 schaltet zurueck auf Keys", s.leds.get(36) == 0 and s.leds.get(45) == 127, (s.leds.get(36), s.leds.get(45)))
+                smc(26)
+                check("SMC > waehlt die naechste Bank", leds() == one(2), leds())
+                smc(29)
+                check("SMC REC speichert", read()["grid"][1] == [2, 2, 3, -1], read()["grid"][1])
+                smc(25)
+                check("SMC < waehlt die vorige Bank", leds() == one(1), leds())
+
+                def pad(note, seconds):
+                    s.send(2, 0x99, note, 100); time.sleep(seconds); s.send(2, 0x89, note, 64); time.sleep(0.25)
+                pad(44, 0.1); time.sleep(1.2)
+                check("Pad 9 antippen laedt Keys Bank 1", (l := level()) > 0.001 and value("loop_keys~num bars") == 1, (l, value("loop_keys~num bars")))
+                check("Anzeige: Keys Bank 1 geladen", read()["grid"][1] == [3, 4, 2, -1], read()["grid"][1])
+                before = read()["grid"]
+                pad(48, 0.1)
+                check("Leeren Platz antippen aendert nichts", read()["grid"] == before, read()["grid"])
+                pad(51, 0.4)
+                check("Kurzes Halten speichert nicht", read()["grid"] == before, read()["grid"])
+                pad(51, 1.0)
+                check("Pad 16 halten speichert Bass Bank 4", read()["grid"][0] == [-1, 1, -1, 3], read()["grid"][0])
+                pad(47, 1.0); nano(33); nano(60); time.sleep(1.2)
+                check("Keys geloescht", (l := level(1.3)) < 0.001, l)
+                pad(47, 0.1); time.sleep(1.2)
+                check("Pad 12: Gehaltenes laesst sich wieder laden", (l := level()) > 0.001, l)
                 for f in s.dir.glob("savestate/autosave/*"):
                     f.unlink()
                 (s.dir / "probe.json.save").touch()
@@ -207,10 +243,12 @@ def run(part, song=None):
 
 
 if __name__ == "__main__":
+    readme = (b.ROOT / "README.md").read_text()
+    check("Belegungsbilder in README.md sind aktuell (sonst: python3 tools/layout.py --write)", layout.updated(readme) == readme)
     if sys.argv[1:]:
         sys.exit(run(sys.argv[1]))
     jobs = [(p, subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)) for p in PARTS]
-    bad = 0
+    bad = len(failed)
     for p, job in jobs:
         out = job.communicate()[0]
         bad += job.returncode != 0

@@ -3,6 +3,8 @@
 import json, shutil
 import bespoke as b
 import banks
+import devices
+import layout
 import mapping
 
 
@@ -43,8 +45,9 @@ def main():
     if result["missing"] or bad or len(result["router"]) != 4:
         raise SystemExit("Build fehlgeschlagen")
     out = b.ROOT / "config/beatmachine.bsk"
-    out.write_bytes(banks.add_banks(add_connections(b.remove_modules(data, {"setup"}))))
+    out.write_bytes(devices.fix_devices(banks.add_banks(add_connections(b.remove_modules(data, {"setup"}))))[0])
     print("geschrieben:", out, out.stat().st_size // 1024, "KB")
+    layout.write()
     shutil.rmtree(s.dir)
 
 
